@@ -56,6 +56,18 @@ public final class ParserTest {
             public void update(long a,long b,int c){}
         });
         if(!cancelled.isEmpty())throw new AssertionError("cancel ignored");
+        for(String state:new String[]{"unmounted","removed","nofs","unmountable"}){
+            if(!UsbSafety.canDetachRemovableVolume(state))throw new AssertionError("safe state blocked: "+state);
+        }
+        for(String state:new String[]{"mounted","mounted_ro","checking","ejecting","shared","bad_removal","unknown","future_state",null}){
+            if(UsbSafety.canDetachRemovableVolume(state))throw new AssertionError("unsafe state allowed: "+state);
+        }
+        for(int mask=0;mask<8;mask++){
+            boolean confirmed=(mask&1)!=0, statePassed=(mask&2)!=0, stopped=(mask&4)!=0;
+            if(UsbSafety.mayForceClaim(confirmed,statePassed,stopped)!=(mask==3))
+                throw new AssertionError("unsafe force-claim condition: "+mask);
+        }
+        System.out.println("PASS: USB force claim requires confirmation, safe reported state and no cancellation.");
         System.out.println("PASS: 3 synthetic clip headers, frame boundaries, invalid records, H264 Annex B / AVCC, cancellation.");
     }
 }

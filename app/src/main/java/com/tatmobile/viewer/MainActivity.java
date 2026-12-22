@@ -38,10 +38,10 @@ public final class MainActivity extends Activity {
     private UsbBlockSource source;
     private UsbDevice activeDevice, pendingDevice;
     private boolean busy=false,destroyed=false;
-    private TextView status,label,stats;
+    private TextView status,label,stats,diagnostics;
     private ProgressBar progress;
     private LinearLayout list;
-    private Button connect,scan,cancel,open;
+    private Button connect,scan,cancel,open,release;
     private VideoView video;
     private MediaController controller;
     private File cacheVideo;
@@ -105,12 +105,13 @@ public final class MainActivity extends Activity {
         });
         LinearLayout root=column();root.setPadding(dp(16),dp(15),dp(16),dp(24));scroll.addView(root);
         root.addView(text("TAT Mobile Viewer",25,TEXT,true));
-        space(root,5);root.addView(text("VG-05H · 실험용 읽기 전용 뷰어",13,MUTED,false));
+        space(root,5);root.addView(text("VG-05H · v0.2 · 실험용 읽기 전용 뷰어",13,MUTED,false));
         space(root,18);
         LinearLayout panel=column();panel.setPadding(dp(14),dp(14),dp(14),dp(14));panel.setBackground(bg(PANEL,14));
         root.addView(panel,new LinearLayout.LayoutParams(-1,-2));
         stats=text("연결된 카드 없음",16,ACCENT,true);panel.addView(stats);
         space(panel,8);status=text("USB-C 카드 리더기를 연결해 주세요.",13,MUTED,false);panel.addView(status);
+        space(panel,6);diagnostics=text("",11,MUTED,false);panel.addView(diagnostics);
         space(panel,8);progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);progress.setVisibility(View.GONE);panel.addView(progress);
         space(panel,10);
@@ -119,6 +120,9 @@ public final class MainActivity extends Activity {
         rowButton(buttons,connect);rowButton(buttons,scan);rowButton(buttons,cancel);
         connect.setOnClickListener(v->chooseDevice());scan.setOnClickListener(v->scanCard());
         cancel.setOnClickListener(v->{stop.set(true);setStatus("중단 요청 중…");});
+        release=button("리더기 연결 해제",false);
+        panel.addView(release);
+        release.setOnClickListener(v->releaseReader());
         space(root,18);
         label=text("영상 재생",17,TEXT,true);root.addView(label);
         space(root,8);
@@ -150,6 +154,7 @@ public final class MainActivity extends Activity {
     private void setStatus(String s){if(!destroyed)status.setText(s);}
     private void setButtons(){
         connect.setEnabled(!busy);scan.setEnabled(!busy&&activeDevice!=null);cancel.setEnabled(busy);open.setEnabled(!busy);
+        release.setVisibility(activeDevice!=null?View.VISIBLE:View.GONE);release.setEnabled(!busy);
         progress.setVisibility(busy?View.VISIBLE:View.GONE);
         if(busy)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -195,27 +200,84 @@ public final class MainActivity extends Activity {
             }
         };
     }
-    private void attach(UsbDevice d){
-        if(busy)return;
-        begin("USB 리더기에서 카드 용량을 확인하는 중…");
+    private void attach(UsbDevice d){attach(d,false);}
+
+    private void attach(UsbDevice d,boolean allowForce){
+        if(busy||destroyed)return;
+        if(!manager.hasPermission(d)){setStatus("USB 접근 권한이 없거나 리더기가 분리되었습니다.");return;}
+        activeDevice=null;
+        begin(allowForce?"직접 접근으로 USB 연결을 재시도하는 중…":"USB 리더기에서 카드 용량을 확인하는 중…");
         final int id=jobId;
+        diagnostics.setText(UsbBlockSource.deviceSummary(d)+" · "+(allowForce?"직접 접근 시도":"일반 연결"));
         showEmpty("연결이 완료되면 영상 탐색을 시작하세요.");
         work.execute(()->{
             closeSource();
             try{
-                source=new UsbBlockSource(manager,d);
+                source=new UsbBlockSource(manager,d,getApplicationContext(),allowForce,stop::get);
                 if(stop.get())throw new java.io.IOException("취소되었습니다.");
                 long size=source.size();
+                boolean usedForce=source.usedForcedClaim();
+                int block=source.logicalBlockSize();
                 runOnUiThread(()->{
-                    if(destroyed)return;
+                    if(destroyed||jobId!=id)return;
                     activeDevice=d;
                     stats.setText(String.format(Locale.KOREA,"카드 연결됨 · %.2f GB",size/1000000000.0));
+                    diagnostics.setText(UsbBlockSource.deviceSummary(d)+" · "+(usedForce?"직접 접근":"일반 연결")+" · "+block+" B/섹터");
                     end(id,"읽기 전용 연결 성공. 영상 탐색을 눌러 주세요.");
                 });
             }catch(Exception e){
                 closeSource();
-                runOnUiThread(()->{activeDevice=null;stats.setText("연결에 실패했습니다.");end(id,message(e));});
+                runOnUiThread(()->{
+                    if(destroyed||jobId!=id)return;
+                    activeDevice=null;stats.setText("연결에 실패했습니다.");
+                    end(id,message(e));
+                    if(!allowForce && e instanceof UsbBlockSource.InterfaceBusyException && !stop.get())
+                        showDirectRetry(d);
+                });
             }
+        });
+    }
+
+    private void showDirectRetry(UsbDevice d){
+        if(busy||destroyed)return;
+        String blocker=UsbBlockSource.forceBlockReason(this);
+        if(blocker!=null){
+            new AlertDialog.Builder(this).setTitle("직접 연결을 진행할 수 없습니다")
+                .setMessage(blocker+"\n\n마운트 해제 후 리더기를 뽑지 말고 다시 연결 버튼을 눌러 주세요. 포맷하지 마세요.")
+                .setPositiveButton("확인",null).show();
+            return;
+        }
+        LinearLayout body=column();body.setPadding(dp(20),dp(8),dp(20),0);
+        TextView warning=text("일반 연결이 실패했습니다. 직접 접근은 기존 Android USB 드라이버를 분리할 수 있습니다. 카드가 마운트되어 있거나 다른 앱이 쓰는 중이면 진행하지 마세요. 휴대폰에서 보고된 상태만 검사하므로 데이터 안전을 보장하지 못합니다.\n\n중요한 원본은 사용하지 말고 백업한 테스트용 카드로만 시도하세요.",14,TEXT,false);
+        body.addView(warning);space(body,10);
+        CheckBox confirmed=new CheckBox(this);
+        confirmed.setText("백업한 테스트용 카드이며 마운트/파일 사용을 중단했습니다.");
+        body.addView(confirmed);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("읽기 전용 직접 접근")
+            .setView(body).setNegativeButton("취소",null)
+            .setPositiveButton("직접 연결",(dlg,which)->{
+                if(confirmed.isChecked())attach(d,true);
+            }).create();
+        dialog.setOnShowListener(ignored->{
+            Button positive=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            positive.setEnabled(false);
+            confirmed.setOnCheckedChangeListener((button,checked)->positive.setEnabled(checked));
+        });
+        dialog.show();
+    }
+
+    private void releaseReader(){
+        if(busy||activeDevice==null||destroyed)return;
+        begin("USB 리더기 점유를 해제하는 중…");
+        final int id=jobId;
+        work.execute(()->{
+            closeSource();
+            runOnUiThread(()->{
+                if(destroyed||jobId!=id)return;
+                activeDevice=null;stats.setText("연결된 카드 없음");diagnostics.setText("");
+                showEmpty("연결 해제됨");
+                end(id,"앱의 읽기 연결을 해제했습니다. 일반 저장장치로 사용하려면 리더기를 분리 후 다시 연결하세요.");
+            });
         });
     }
     private void scanCard(){
