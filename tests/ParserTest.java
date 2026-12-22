@@ -63,6 +63,13 @@ public final class ParserTest {
         }
         list=Timeline.build(TatParser.scan(new Memory(raw),progress),progress);
         if(list.size()!=1||list.get(0).start!=0||list.get(0).next!=null)throw new AssertionError("cycle");
+        for(int i=1;i<=4;i++){
+            int p=i*512+16;
+            write32(raw,p,2026);
+            raw[p+2]=12;raw[p+3]=22;raw[p+4]=15;raw[p+5]=30;raw[p+6]=(byte)(i+9);
+        }
+        list=Timeline.build(TatParser.scan(new Memory(raw),progress),progress);
+        if(!list.get(0).day().equals("2026-12-22"))throw new AssertionError("full year");
         System.out.println("PASS: linked blocks, minute and day boundaries, descending time, gap, cycle, unknown");
     }
     public static void main(String[] ignored)throws Exception{

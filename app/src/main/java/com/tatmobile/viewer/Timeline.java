@@ -45,6 +45,8 @@ final class Timeline {
             return calendar(2000+10*v[2]+v[3],10*v[4]+v[5],10*v[6]+v[7],10*v[8]+v[9],10*v[10]+v[11],10*v[12]+v[13]);
         }
         if(mode==1||mode==2){
+            // A 16-bit year (e.g. EA 07) also looks like a short year 07 at p+1.
+            if(mode==2&&p>16&&word(a,p-1)>=2000&&word(a,p-1)<=2099)return 0;
             int q=p+(mode==1?2:1);
             return calendar(mode==1?word(a,p):2000+u8(a,p),u8(a,q),u8(a,q+1),u8(a,q+2),u8(a,q+3),u8(a,q+4));
         }
