@@ -41,6 +41,10 @@ public final class MainActivity extends Activity {
     private TextView status,label,stats,diagnostics;
     private ProgressBar progress;
     private LinearLayout list;
+    private ScrollView scroll;
+    private Timeline.Segment playing;
+    private List<Timeline.Segment> items;
+    private int shown;
     private Button connect,scan,cancel,open,release;
     private VideoView video;
     private MediaController controller;
@@ -58,7 +62,7 @@ public final class MainActivity extends Activity {
                 else setStatus("USB 접근 권한이 거부되었습니다.");
             }else if(UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)&&d!=null&&activeDevice!=null
                 &&d.getDeviceId()==activeDevice.getDeviceId()){
-                stop.set(true);setStatus("리더기 연결 해제됨. 작업을 중단합니다.");
+                playing=null;stop.set(true);setStatus("리더기 연결 해제됨. 작업을 중단합니다.");
                 work.execute(()->{closeSource();runOnUiThread(()->{
                     if(!destroyed){activeDevice=null;busy=false;setButtons();stats.setText("연결된 카드 없음");}
                 });});
@@ -97,7 +101,7 @@ public final class MainActivity extends Activity {
         lp.setMargins(dp(3),0,dp(3),0);row.addView(b,lp);
     }
     private void buildUi(){
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
+        scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         scroll.setClipToPadding(false);
         if(Build.VERSION.SDK_INT>=35)scroll.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());
@@ -105,7 +109,7 @@ public final class MainActivity extends Activity {
         });
         LinearLayout root=column();root.setPadding(dp(16),dp(15),dp(16),dp(24));scroll.addView(root);
         root.addView(text("TAT Mobile Viewer",25,TEXT,true));
-        space(root,5);root.addView(text("VG-05H · v0.2 · 실험용 읽기 전용 뷰어",13,MUTED,false));
+        space(root,5);root.addView(text("VG-05H · v0.3 · 실험용 읽기 전용 뷰어",13,MUTED,false));
         space(root,18);
         LinearLayout panel=column();panel.setPadding(dp(14),dp(14),dp(14),dp(14));panel.setBackground(bg(PANEL,14));
         root.addView(panel,new LinearLayout.LayoutParams(-1,-2));
@@ -132,6 +136,11 @@ public final class MainActivity extends Activity {
         root.addView(player,new LinearLayout.LayoutParams(-1,dp(218)));
         controller=new MediaController(this);controller.setAnchorView(video);video.setMediaController(controller);
         video.setOnPreparedListener(mp->{video.start();controller.show(2500);});
+        video.setOnCompletionListener(mp->{
+            Timeline.Segment next=playing==null?null:playing.next;
+            playing=null;
+            if(next!=null&&!busy&&!destroyed&&activeDevice!=null&&!stop.get())playClip(next);
+        });
         video.setOnErrorListener((mp,what,extra)->{
             setStatus("이 영상을 재생할 수 없습니다. 코덱/손상 여부를 확인해 주세요 ("+what+"/"+extra+").");
             return true;
@@ -143,14 +152,17 @@ public final class MainActivity extends Activity {
             startActivityForResult(i,OPEN_VIDEO);
         });
         space(root,20);
-        root.addView(text("탐색한 영상 후보",18,TEXT,true));
+        root.addView(text("녹화 영상",18,TEXT,true));
         space(root,6);
-        root.addView(text("날짜는 아직 해석하지 않습니다. 카드의 물리적 저장 위치 기준으로 표시합니다.",12,MUTED,false));
+        root.addView(text("블랙박스 시각 추정 · 최신순 · 날짜 미확인 영상은 맨 아래에 표시됩니다.",12,MUTED,false));
         space(root,10);
         list=column();root.addView(list);showEmpty("아직 탐색한 영상이 없습니다.");
+        scroll.setOnScrollChangeListener((v,x,y,ox,oy)->{
+            if(!busy&&items!=null&&y+scroll.getHeight()+dp(500)>=root.getHeight())appendRows();
+        });
         setContentView(scroll);
     }
-    private void showEmpty(String s){list.removeAllViews();list.addView(text(s,14,MUTED,false));}
+    private void showEmpty(String s){playing=null;items=null;list.removeAllViews();list.addView(text(s,14,MUTED,false));}
     private void setStatus(String s){if(!destroyed)status.setText(s);}
     private void setButtons(){
         connect.setEnabled(!busy);scan.setEnabled(!busy&&activeDevice!=null);cancel.setEnabled(busy);open.setEnabled(!busy);
@@ -287,39 +299,53 @@ public final class MainActivity extends Activity {
         work.execute(()->{
             try{
                 if(source==null)throw new java.io.IOException("카드 연결이 없습니다.");
-                List<TatParser.Clip> clips=TatParser.scan(source,callback(id,true));
+                TatParser.Progress task=callback(id,true);
+                List<TatParser.Clip> blocks=TatParser.scan(source,task);
+                List<Timeline.Segment> clips=Timeline.build(blocks,task);
                 runOnUiThread(()->{
                     if(destroyed||jobId!=id)return;
                     displayClips(clips);
-                    end(id,(stop.get()?"중단됨 · ":"탐색 완료 · ")+clips.size()+"개 영상 후보"
+                    end(id,(stop.get()?"중단됨 · ":"탐색 완료 · ")+clips.size()+"개 영상 · "+blocks.size()+"블록"
                         +(clips.isEmpty()?" (TAT 구조가 다르거나 해당 구역에 후보가 없을 수 있습니다.)":""));
                 });
             }catch(Exception e){failConnection(id,e);}
         });
     }
-    private void displayClips(List<TatParser.Clip> clips){
+    private void displayClips(List<Timeline.Segment> clips){
         list.removeAllViews();
         if(clips.isEmpty()){showEmpty("영상 후보 없음. 카드 포맷을 변경하지 마세요.");return;}
-        for(TatParser.Clip clip:clips){
+        items=clips;shown=0;appendRows();
+    }
+    private void appendRows(){
+        int until=Math.min(shown+60,items.size());
+        while(shown<until){
+            Timeline.Segment clip=items.get(shown);
+            if(shown==0||!clip.day().equals(items.get(shown-1).day())){
+                TextView day=text(clip.day(),15,ACCENT,true);
+                day.setPadding(0,dp(14),0,dp(9));list.addView(day);
+            }
+            shown++;
             LinearLayout row=column();row.setPadding(dp(14),dp(12),dp(14),dp(12));row.setBackground(bg(PANEL,10));
             row.addView(text("▶  "+clip.title(),15,TEXT,true));space(row,5);row.addView(text(clip.detail(),12,MUTED,false));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(7);list.addView(row,lp);
             row.setOnClickListener(v->playClip(clip));
         }
     }
-    private void playClip(TatParser.Clip clip){
+    private void playClip(Timeline.Segment clip){
         if(busy||activeDevice==null)return;
-        video.stopPlayback();controller.hide();clearCache();
+        playing=null;video.stopPlayback();controller.hide();clearCache();
+        label.setText(clip.day()+" · "+clip.title());
+        scroll.smoothScrollTo(0,Math.max(0,label.getTop()-dp(12)));
         begin("영상 H.264 프레임을 휴대폰 캐시에 변환 중…");
         final int id=jobId;
-        File local=new File(getCacheDir(),"tat-"+clip.offset+".mp4");
+        File local=new File(getCacheDir(),"tat-"+clip.blocks.get(0).offset+".mp4");
         work.execute(()->{
             try{
                 if(source==null)throw new java.io.IOException("카드 연결이 없습니다.");
                 int n=ClipMuxer.convert(source,clip,local,callback(id,false));
                 runOnUiThread(()->{
                     if(destroyed||jobId!=id){local.delete();return;}
-                    cacheVideo=local;label.setText(clip.title());video.setVideoURI(Uri.fromFile(local));
+                    cacheVideo=local;playing=clip;video.setVideoURI(Uri.fromFile(local));
                     end(id,n+" 프레임 · 무음 / 30fps 가정 재생");
                     video.requestFocus();controller.show(2500);
                 });
@@ -344,7 +370,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int req,int result,Intent data){
         super.onActivityResult(req,result,data);
         if(req==OPEN_VIDEO&&result==RESULT_OK&&data!=null&&data.getData()!=null){
-            video.stopPlayback();clearCache();label.setText("선택한 영상 파일");video.setVideoURI(data.getData());
+            playing=null;video.stopPlayback();clearCache();label.setText("선택한 영상 파일");video.setVideoURI(data.getData());
         }
     }
     @Override protected void onDestroy(){

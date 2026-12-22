@@ -33,7 +33,40 @@ public final class ParserTest {
         i=frame(a,i,new byte[]{0,0,1,0x41,0x11});
         write32(a,off+40,i-off-48);
     }
+    static void timeline()throws Exception{
+        byte[] raw=new byte[512*130];
+        for(int i=0;i<125;i++){
+            int at=(125-i)*512;
+            fixture(raw,at);
+            write32(raw,at+8,125-i);
+            write32(raw,at+12,124-i);
+            write32(raw,at+16,1767225540+i); // midnight after 60 seconds
+        }
+        fixture(raw,127*512);
+        List<Timeline.Segment> list=Timeline.build(TatParser.scan(new Memory(raw),progress),progress);
+        if(list.size()!=4||!list.get(0).day().equals("2026-01-01")||
+            list.get(0).blocks.size()!=5||list.get(1).next!=list.get(0)||
+            list.get(2).next!=list.get(1)||list.get(3).start!=0||
+            list.get(2).blocks.get(0).offset!=125*512)throw new AssertionError("timeline");
+        write32(raw,512+12,125);
+        write32(raw,80*512+16,0);
+        list=Timeline.build(TatParser.scan(new Memory(raw),progress),progress);
+        Set<Long> seen=new HashSet<>();
+        for(Timeline.Segment s:list)for(TatParser.Clip c:s.blocks){
+            if(!seen.add(c.offset)||s.blocks.size()>60)throw new AssertionError("duplicate");
+            if(c.offset==80*512&&(s.start!=0||s.blocks.size()!=1))throw new AssertionError("gap");
+        }
+        if(seen.size()!=126)throw new AssertionError("lost");
+        Arrays.fill(raw,(byte)0);
+        for(int i=1;i<=4;i++){
+            fixture(raw,i*512);write32(raw,i*512+12,i%4+1);
+        }
+        list=Timeline.build(TatParser.scan(new Memory(raw),progress),progress);
+        if(list.size()!=1||list.get(0).start!=0||list.get(0).next!=null)throw new AssertionError("cycle");
+        System.out.println("PASS: linked blocks, minute and day boundaries, descending time, gap, cycle, unknown");
+    }
     public static void main(String[] ignored)throws Exception{
+        timeline();
         byte[] image=new byte[3*1024*1024];
         fixture(image,512);
         fixture(image,1024*1024-512); // the last sector of a scan chunk

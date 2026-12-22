@@ -26,7 +26,11 @@ public final class TatParser {
     public static final class Clip {
         public final long offset, dataLength;
         public final int kind;
-        Clip(long offset, long length, int kind) {
+        final long nextSector;
+        final byte[] meta;
+        Clip(long offset, long length, int kind,byte[] raw,int at) {
+            nextSector=le32(raw,at+12);
+            meta=java.util.Arrays.copyOfRange(raw,at,at+CLIP_HEADER+FRAME_HEADER);
             this.offset = offset; this.dataLength = length; this.kind = kind;
         }
         public String title() {
@@ -80,7 +84,7 @@ public final class TatParser {
                     byte[] h=source.read(next,FRAME_HEADER);
                     if(!plausibleFrame(h,0)) continue;
                 }
-                clips.add(new Clip(start,len,u8(bytes,i)));
+                clips.add(new Clip(start,len,u8(bytes,i),bytes,i));
                 // Known clip occupies contiguous bytes; jump only over this verified candidate.
                 long end=(start+CLIP_HEADER+len+SECTOR-1)/SECTOR*SECTOR;
                 if (end>=pos+n) { skipTo=end; break; }

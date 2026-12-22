@@ -13,12 +13,26 @@ import java.util.List;
  */
 public final class ClipMuxer {
     private ClipMuxer(){}
-    public static int convert(BlockSource source,TatParser.Clip clip,File output,
+    public static int convert(BlockSource source,Timeline.Segment segment,File output,
                               TatParser.Progress progress)throws IOException {
         Writer writer=new Writer(output);
         boolean success=false;
         try{
-            TatParser.readFrames(source,clip,progress,writer::accept);
+            long done=0;
+            for(TatParser.Clip clip:segment.blocks){
+                if(progress.cancelled())break;
+                final long base=done;
+                int before=writer.frames;
+                TatParser.readFrames(source,clip,new TatParser.Progress(){
+                    public boolean cancelled(){return progress.cancelled();}
+                    public void update(long read,long total,int count){
+                        progress.update(base+Math.max(0,read-TatParser.CLIP_HEADER),segment.bytes,writer.frames);
+                    }
+                },writer::accept);
+                if(!progress.cancelled()&&writer.frames==before)
+                    throw new IOException("영상 블록을 해석할 수 없습니다. 섹터 "+clip.offset/TatParser.SECTOR);
+                done+=clip.dataLength;
+            }
             if(progress.cancelled())throw new IOException("취소되었습니다.");
             if(writer.frames<2)throw new IOException("재생 가능한 H.264 영상 프레임을 충분히 찾지 못했습니다.");
             writer.finish();
